@@ -79,6 +79,49 @@ local function is_freestanding(target)
     return get_target_value(target, "freestanding", false)
 end
 
+-- The C++ modules fallback scanner strips `-std=c++*` before preprocessing
+-- (otherwise `import <header>;` fails because the BMI does not exist yet).
+-- With the clang/MSVC ABI that also drops clang's built-in `_MSVC_LANG`, so the
+-- STL falls back to C++14 and rejects `std.ixx`.  Instead of translating
+-- `set_languages()` names with a hardcoded table, ask the very same compiler
+-- which value `__cplusplus` has for the target's real `-std`, and mirror it.
+-- This stays correct for c++2c, c++latest, c++29/32, ... without any edits.
+local function compiler_cplusplus(target)
+    local compinst = target:compiler("cxx")
+    if not compinst then
+        return nil
+    end
+
+    -- Reuse only the standard-selecting flags from the real compile line.
+    -- Running the full compflags here would pull in -fmodule-file/-o/etc.
+    local stdflags = {}
+    for _, flag in ipairs(compinst:compflags({target = target, sourcekind = "cxx"}) or {}) do
+        if flag:startswith("-std=") or flag:startswith("-std:") then
+            table.insert(stdflags, flag)
+        end
+    end
+
+    -- Never use "-" here: with an interactive stdin clang would wait forever
+    -- for EOF and `xmake f` would appear to hang.  Use an empty temp file.
+    local empty = os.tmpfile()
+    io.writefile(empty, "")
+
+    -- sandbox os.iorunv raises on failure and returns (stdout, stderr).
+    local outdata = try {
+        function()
+            return os.iorunv(compinst:program(),
+                table.join(stdflags, {"-dM", "-E", "-x", "c++", empty}),
+                {envs = compinst:runenvs()})
+        end
+    }
+    os.rm(empty)
+    if not outdata then
+        return nil
+    end
+
+    return outdata:match("#define%s+__cplusplus%s+(%S+)")
+end
+
 local function add_to(target)
     return {
         cxflags  = function(flags) target:add("cxflags" , flags, {force = true}) end,
@@ -131,6 +174,10 @@ local function apply_common_flags( target, info )
         "-fdiagnostics-color=always",
     })
 
+    if is_clang(info) then
+        f.cxxflags({ "-Wno-experimental-header-units" })
+    end
+
     if march then
         f.cxflags({ "-march=" .. march })
     end
@@ -146,12 +193,18 @@ local function apply_common_flags( target, info )
             "UNICODE=1",
             "_UNICODE=1",
         })
-    end
 
-    if is_clang( info ) then
-        local resource_dir = try { function() return os.iorunv("clang++", {"-print-resource-dir"}):trim() end }
-        if resource_dir then
-            f.cxflags({ "-resource-dir=" .. resource_dir })
+        -- clang already defines `_MSVC_LANG` to match `-std`.  The modules
+        -- fallback scanner removes `-std` while preprocessing, so mirror the
+        -- compiler's own `__cplusplus` into `_MSVC_LANG` and keep it visible
+        -- there.  Emit `-U` and `-D` as adjacent raw flags: xmake places
+        -- target `defines` before `undefines`, which would warn.  No version
+        -- numbers live in this file: they come from the compiler itself.
+        if is_clang(info) then
+            local cplusplus = compiler_cplusplus(target)
+            if cplusplus then
+                f.cxflags({ "-U_MSVC_LANG", "-D_MSVC_LANG=" .. cplusplus })
+            end
         end
     end
 end
@@ -240,6 +293,7 @@ local function apply_debug_flags( target, info )
             "-Wrange-loop-analysis",
             "-Wself-move",
             "-Winconsistent-missing-destructor-override",
+            "-Wno-reserved-user-defined-literal",
         })
     end
 
@@ -281,11 +335,15 @@ local function apply_release_flags( target, info )
         "-fno-ident",
     })
 
-    if not exceptions then
+    if exceptions then
+        f.cxflags({ "-fexceptions" })
+    else
         f.cxflags({ "-fno-exceptions" })
     end
 
-    if not rtti then
+    if rtti then
+        f.cxflags({ "-frtti" })
+    else
         f.cxflags({ "-fno-rtti" })
     end
 
@@ -311,6 +369,9 @@ local function apply_release_flags( target, info )
     end
 
     if is_clang( info ) then
+        f.cxxflags({
+            "-Wno-reserved-user-defined-literal",
+        })
 
         if not is_freestanding then
             f.cxflags({ "-flto" })

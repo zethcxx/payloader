@@ -1,4 +1,5 @@
-import("core.project.config")
+import("core.project.config"     )
+import("cfg.infobox"             )
 
 local function detect_compiler( cc )
     if not cc then return "unknown" end
@@ -112,11 +113,45 @@ function get( target )
         os        = detect_os( raw_triple ),
         bits      = ( arch:find( "64" ) or raw_triple:find( "64" )) and "64" or "32",
         is_x64    = ( arch:find( "64" ) or raw_triple:find( "64" )) and true or false,
-        mode      = config.get( "mode" ),
+        mode      = config.get( "mode" ) or config.read( "mode" ),
         abi       = detect_abi( raw_triple ),
     }
 
     return info
+end
+
+local PAYLOAD_PREFIX = "payload.cfg."
+
+local function payload_items(target)
+    local values = target:get("values")
+    if type(values) ~= "table" then
+        return {}
+    end
+
+    local names = {}
+    for key in pairs(values) do
+        if type(key) == "string" and key:sub(1, #PAYLOAD_PREFIX) == PAYLOAD_PREFIX then
+            local name = key:sub(#PAYLOAD_PREFIX + 1)
+            if name ~= "" then
+                names[#names + 1] = name
+            end
+        end
+    end
+    table.sort(names)
+
+    local items = {}
+    for _, name in ipairs(names) do
+        local cfg = values[PAYLOAD_PREFIX .. name] or {}
+        local bin = cfg.binfile and path.absolute(cfg.binfile)
+            or values["payload.bin." .. name]
+        if not bin and target:targetfile() then
+            bin = path.join(path.directory(target:targetfile()), name .. ".bin")
+        end
+        if bin then
+            items[#items + 1] = {label = "payload." .. name, value = string.format("%s (%s)", bin, cfg.section or ".text")}
+        end
+    end
+    return items
 end
 
 function print_info( target, info )
@@ -128,23 +163,17 @@ function print_info( target, info )
         if m then march = m; break end
     end
 
-    cprint( "${white}┌${#216}[ ${bright}%s${reset}${#216}: %s ]", target:name(), target:targetfile())
-    cprint( "${white}│${#223}    toolchain: ${white}%s ${#223}-${white} %s ${#223}(${white}%s${#223}-abi)" , info.toolchain, info.compiler, info.abi )
-    cprint( "${white}│${#223}    triple   : ${white}%s"         , info.raw        )
-    cprint( "${white}│${#223}    march    : ${white}%s"         , march           )
-    cprint( "${white}│${#223}    mode     : ${white}%s"         , info.mode       )
-    local rules = target:get("rules")
-    if rules then
-        for _, r in ipairs(rules) do
-            if r == "payload_extract" then
-                local section = target:values("payload.section") or ".text"
-                local binname = target:values("payload.output") or (path.basename(target:targetfile()) .. ".bin")
-                local out = path.join(path.directory(target:targetfile()), binname)
-                cprint( "${white}│${#223}    payload  : ${white}%s ${#223}(${white}%s${#223})${white}", out, section )
-                break
-            end
-        end
+    local items = {
+        {label = "toolchain", value = string.format("%s ${#223}-${white} %s ${#223}(${white}%s${#223}-abi)", info.toolchain, info.compiler, info.abi)},
+        {label = "triple",    value = info.raw},
+        {label = "march",     value = march},
+        {label = "mode",      value = info.mode},
+    }
+
+    for _, item in ipairs(payload_items(target)) do
+        items[#items + 1] = item
     end
-    cprint( "${white}└─${clear}" )
+
+    infobox.render(target:name(), target:targetfile(), items)
 end
 
