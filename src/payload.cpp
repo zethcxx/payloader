@@ -3,13 +3,14 @@ import winstructs; // PE structs ---
 import utils     ; // Helpers ------
 
 using namespace lbyte::stx          ;
+using namespace lbyte::stx::seq     ;
 using namespace lbyte::stx::literals;
 
 // idk
-#define let const auto
+#include "macros.hpp"
 
 extern "C" [[gnu::section(".payload"), gnu::used]]
-auto payload() -> void
+func payload() -> void
 {
     using WinExecSig = u32(const u8*, u32);
 
@@ -42,4 +43,3 @@ auto payload() -> void
         }
     }
 }
-

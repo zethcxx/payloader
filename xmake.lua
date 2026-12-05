@@ -67,6 +67,8 @@ target( "payload" )
         "./src/core/utils.cppm"
     )
 
+    add_includedirs("./src/include/")
+
     add_packages("lbyte.stx")
 
     on_config(function(target)
@@ -83,6 +85,7 @@ target( "loader" )
     set_basename ("loader" )
 
     add_files( "./src/loader.cpp" )
+    add_includedirs("./src/include/")
 
     add_rules("cxx.scanner_norm")
 
